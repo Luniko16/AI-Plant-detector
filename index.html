@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Plant Disease Detector — Roboflow Demo</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <style>
+    body { font-family: Arial, Helvetica, sans-serif; max-width:900px; margin:24px auto; padding:12px; }
+    h1 { margin-bottom:6px; }
+    .controls { margin:10px 0 18px; }
+    button { padding:8px 12px; margin-right:8px; }
+    #preview, #webcamCanvas { max-width: 360px; max-height:360px; border-radius:8px; border:1px solid #ddd; display:block; margin:12px 0; }
+    #labels { margin-top:12px; font-size:1.05rem; }
+    #raw { margin-top:12px; white-space:pre-wrap; background:#f7f7f7; padding:10px; border-radius:6px; max-height:260px; overflow:auto; }
+    .note { color:#555; font-size:0.9rem; margin-top:10px; }
+  </style>
+</head>
+<body>
+  <h1>Plant Disease Detector — Roboflow Demo</h1>
+  <p>Upload an image or use your webcam. The page sends the image to your Roboflow model and shows predictions.</p>
+
+  <div class="controls">
+    <input id="fileInput" type="file" accept="image/*" />
+    <button id="startWebcam">Start Webcam</button>
+    <button id="capture" disabled>Capture Frame</button>
+    <button id="stopWebcam" disabled>Stop Webcam</button>
+  </div>
+
+  <canvas id="webcamCanvas" style="display:none;"></canvas>
+  <img id="preview" alt="uploaded or captured preview" style="display:none;" />
+
+  <div id="labels"></div>
+
+  <div class="note">This demo includes your API key client-side. That means anyone with the link can see it. For demos it's OK; for production use a server-side proxy (instructions below).</div>
+
+  <h3>Raw response</h3>
+  <div id="raw">No results yet.</div>
+
+  <script>
+    // ---------- CONFIGURED FOR YOU ----------
+    const MODEL_NAME = "plant-diseases-9mchz";
+    const VERSION = "2";
+    const API_KEY = "KfMv3TEsLRIQqi0TwaUj";
+    // -----------------------------------------
+
+    const API_ENDPOINT = `https://classify.roboflow.com/${MODEL_NAME}/${VERSION}?api_key=${API_KEY}`;
+
+    // DOM nodes
+    const fileInput = document.getElementById("fileInput");
+    const preview = document.getElementById("preview");
+    const labelsDiv = document.getElementById("labels");
+    const rawDiv = document.getElementById("raw");
+    const startWebcamBtn = document.getElementById("startWebcam");
+    const captureBtn = document.getElementById("capture");
+    const stopWebcamBtn = document.getElementById("stopWebcam");
+    const webcamCanvas = document.getElementById("webcamCanvas");
+    const ctx = webcamCanvas.getContext("2d");
+
+    let stream = null;
+
+    // file upload -> send
+    fileInput.addEventListener("change", async (ev) => {
+      const file = ev.target.files[0];
+      if (!file) return;
+      await sendFileToRoboflow(file);
+    });
+
+    // webcam controls
+    startWebcamBtn.addEventListener("click", async () => {
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+        const video = document.createElement("video");
+        video.autoplay = true;
+        video.playsInline = true;
+        video.srcObject = stream;
+        await video.play();
+
+        webcamCanvas.width = video.videoWidth || 640;
+        webcamCanvas.height = video.videoHeight || 480;
+        webcamCanvas.style.display = "block";
+
+        function drawFrame() {
+          try { ctx.drawImage(video, 0, 0, webcamCanvas.width, webcamCanvas.height); } catch (e) {}
+          requestAnimationFrame(drawFrame);
+        }
+        drawFrame();
+
+        captureBtn.disabled = false;
+        stopWebcamBtn.disabled = false;
+        startWebcamBtn.disabled = true;
+        webcamCanvas._videoElement = video;
+      } catch (err) {
+        alert("Unable to access webcam: " + err.message);
+      }
+    });
+
+    captureBtn.addEventListener("click", async () => {
+      const dataURL = webcamCanvas.toDataURL("image/jpeg");
+      preview.src = dataURL;
+      preview.style.display = "block";
+      const blob = dataURLToBlob(dataURL);
+      await sendBlobToRoboflow(blob);
+    });
+
+    stopWebcamBtn.addEventListener("click", () => {
+      if (stream) {
+        stream.getTracks().forEach(t => t.stop());
+        stream = null;
+      }
+      webcamCanvas.style.display = "none";
+      captureBtn.disabled = true;
+      stopWebcamBtn.disabled = true;
+      startWebcamBtn.disabled = false;
+    });
+
+    // helpers
+    function dataURLToBlob(dataurl) {
+      const arr = dataurl.split(','), mime = arr[0].match(/:(.*?);/)[1];
+      const bstr = atob(arr[1]); let n = bstr.length; const u8arr = new Uint8Array(n);
+      while(n--) u8arr[n] = bstr.charCodeAt(n);
+      return new Blob([u8arr], {type:mime});
+    }
+
+    async function sendFileToRoboflow(file) {
+      preview.style.display = "none";
+      labelsDiv.innerHTML = "Predicting...";
+      rawDiv.textContent = "Sending image...";
+      try {
+        await sendBlobToRoboflow(file);
+      } catch (e) {
+        labelsDiv.innerHTML = "Error: " + e.message;
+        rawDiv.textContent = e.stack || e;
+      }
+    }
+
+    async function sendBlobToRoboflow(blob) {
+      const formData = new FormData();
+      formData.append('file', blob, 'upload.jpg');
+
+      rawDiv.textContent = "Waiting for Roboflow response...";
+      const res = await fetch(API_ENDPOINT, { method: "POST", body: formData });
+      if (!res.ok) {
+        const text = await res.text();
+        rawDiv.textContent = "Roboflow error: " + res.status + " " + text;
+        throw new Error("Roboflow returned " + res.status);
+      }
+      const json = await res.json();
+      rawDiv.textContent = JSON.stringify(json, null, 2);
+      displayPredictions(json);
+    }
+
+    function displayPredictions(json) {
+      labelsDiv.innerHTML = "";
+      if (!json || !json.predictions || json.predictions.length === 0) {
+        labelsDiv.innerText = "No predictions returned.";
+        return;
+      }
+      const preds = json.predictions;
+      preds.forEach(p => {
+        const d = document.createElement('div');
+        d.innerHTML = `<strong>${p.class}</strong> — ${(p.confidence*100).toFixed(2)}%`;
+        labelsDiv.appendChild(d);
+      });
+    }
+
+    // expose for debug
+    window._sendBlobToRoboflow = sendBlobToRoboflow;
+  </script>
+</body>
+</html>
